@@ -112,18 +112,8 @@ class WinLocalClient(BaseLocalClient):
 
     def _check_for_game_process(self, game) -> bool:
         try:
-            if not self.is_running():
-                return False
-            process = self._process
-            if process is None:
-                return False
-            with process.oneshot():
-                for proc in process.children():
-                    if proc.exe() in game.execs:
-                        log.debug(f'Process has been found')
-                        return True
-        except (psutil.AccessDenied, psutil.NoSuchProcess):
-            pass
+            # Some games are started by their own launcher, not directly by Battle.net.
+            return bool(self._process_provider.update_games_processes([game]))
         except Exception as e:
             log.error(f'Error while waiting for process to be spawn: {repr(e)}')
         return False

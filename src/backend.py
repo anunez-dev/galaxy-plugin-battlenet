@@ -74,7 +74,7 @@ class BackendClient(object):
             except (requests.Timeout, requests.ConnectTimeout, requests.ReadTimeout):
                 logging.debug(f'Request to {url} timed out')
                 raise BackendTimeout()
-            except requests.ConnectionError:
+            except requests.RequestException:
                 raise NetworkError
 
             if not ignore_failure:
@@ -82,7 +82,10 @@ class BackendClient(object):
                 self.handle_status_code(response.status_code)
 
             if json:
-                return response.json()
+                try:
+                    return response.json()
+                except ValueError:
+                    raise UnknownBackendResponse() from None
             else:
                 return response
 
@@ -104,12 +107,12 @@ class BackendClient(object):
         return await self.do_request("GET", details_url)
 
     async def get_owned_games(self):
-        return await self._account_library_request('games-and-subs')
+        return await self._account_library_request('games-and-subs', 'gameAccounts')
 
     async def get_owned_classic_games(self):
-        return await self._account_library_request('classic-games')
+        return await self._account_library_request('classic-games', 'classicGames')
 
-    async def _account_library_request(self, endpoint):
+    async def _account_library_request(self, endpoint, key):
         # Account website sessions are independent of the personal OAuth client.
         # A website 401 does not mean the plugin's access token has expired.
         client = self._authentication_client
@@ -117,10 +120,17 @@ class BackendClient(object):
                   else 'https://account.battle.net')
         headers = {'User-Agent': FIREFOX_AGENT, 'Authorization': None}
         url = f'{origin}/api/{endpoint}'
+        async def request():
+            data = await self.do_request('GET', url, headers=headers)
+            if not isinstance(data, dict) or not isinstance(data.get(key), list):
+                raise UnknownBackendResponse()
+            return data
+
         async with self._account_lock:
             try:
-                return await self.do_request('GET', url, headers=headers)
-            except AuthenticationRequired:
+                return await request()
+            # An expired website session answers 401 or redirects to the HTML login page.
+            except (AuthenticationRequired, UnknownBackendResponse):
                 if client.region == 'cn' or time.monotonic() < self._account_retry_after:
                     raise
                 # Bound retries when the website requires interactive login.
@@ -132,7 +142,7 @@ class BackendClient(object):
                 client.refresh_credentials()
                 self._account_retry_after = 0.0
                 logging.info('Battle.net account session restored automatically and saved.')
-                return await self.do_request('GET', url, headers=headers)
+                return await request()
 
     async def validate_access_token(self, access_token):
         token_url = f"{self._authentication_client.blizzard_oauth_url}/check_token"

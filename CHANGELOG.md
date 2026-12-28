@@ -4,6 +4,27 @@ All notable changes to this plugin will be documented in this file.
 
 ---
 
+## Version 2.1.22.1-64bit (unofficial)
+
+### Fixed in Version 2.1.22.1-64bit
+
+- **Library:** a refusal (403), a login page, a redirect loop or incomplete data from the account website no longer stops the whole import; a login page now also renews the website session.
+- **Games you do not own:** Warcraft I and II, their remasters, and Call of Duty: Modern Warfare (2019), II, III and Black Ops 6 were added to every account as free games. They now appear only when the account lists them or they are installed.
+- **Title numbers missing from the table** are recognized by the family code that they contain.
+- **Installed games:** one missing setting in Battle.net's configuration no longer hides all of them. The files are read when they appear for the first time, and read again if Battle.net was writing them.
+- **Running games** are detected when Battle.net does not start them directly.
+- **Region:** taken from Battle.net's database when the configuration does not exist yet.
+- **Closing Galaxy during a game** no longer leaves the plugin running.
+- **Size:** no errors for games that are not installed or are being updated.
+
+### Changed in Version 2.1.22.1-64bit
+
+- No process scan every 2 seconds when no World of Warcraft edition needs it.
+- Overwatch's play time is no longer requested from overfast-api.tekrop.fr, which receives the BattleTag and is not run by Blizzard. `OVERWATCH_WEB_STATS` in `consts.py` turns it on again. Time played on this computer is still counted.
+- Removed the reference to the external updater, which would replace this version.
+
+---
+
 ## Version 2.1.22-64bit
 
 ### Fixed in Version 2.1.22-64bit

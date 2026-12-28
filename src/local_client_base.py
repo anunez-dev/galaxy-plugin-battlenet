@@ -194,7 +194,7 @@ class BaseLocalClient(abc.ABC):
             subprocess.Popen(cmd, cwd=os.path.dirname(executable), shell=True)
         log.info(f"Launch game and start waiting for game process")
         while time() < timeout:
-            if self._check_for_game_process(game):
+            if await asyncio.to_thread(self._check_for_game_process, game):
                 return
             await asyncio.sleep(0.5)
         raise TimeoutError(f"Game process has not appear within {wait_sec}s")
@@ -253,18 +253,21 @@ class BaseLocalClient(abc.ABC):
 
     async def register_local_data_watcher(self):
         parse_local_data_event = asyncio.Event()
-        FileWatcher(self.CONFIG_PATH, parse_local_data_event, interval=1)
-        FileWatcher(self.PRODUCT_DB_PATH, parse_local_data_event, interval=2.5)
+        FileWatcher(self.CONFIG_PATH, parse_local_data_event, interval=1, notify_on_appearance=True)
+        FileWatcher(self.PRODUCT_DB_PATH, parse_local_data_event, interval=2.5, notify_on_appearance=True)
         if SYSTEM == Platform.WINDOWS:
             FileWatcher(self.AGGREGATE_PATH, parse_local_data_event, interval=2.5, notify_on_appearance=True)
         parse_local_data_event.set()
+        failures = 0
         while True:
             try:
                 await parse_local_data_event.wait()
                 # Changes arriving during the scan must trigger another pass.
                 parse_local_data_event.clear()
 
-                if not await self.refresh_local_games():
+                refreshed = await self.refresh_local_games()
+                failures = 0
+                if not refreshed:
                     continue
                 refreshed_games = self.get_installed_games()
 
@@ -272,6 +275,11 @@ class BaseLocalClient(abc.ABC):
                 self.installed_games_cache = refreshed_games
             except Exception:
                 log.exception("Unexpected error while processing local Battle.net updates")
+                # Battle.net may have been writing the file: read it again.
+                failures += 1
+                if failures <= 5:
+                    await asyncio.sleep(2)
+                    parse_local_data_event.set()
 
     async def register_classic_games_updater(self):
         tick_count = 0

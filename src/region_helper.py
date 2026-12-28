@@ -32,12 +32,11 @@ def guess_region(local_client):
         return REGION
 
     try:
-        if local_client._load_local_files():
-            if local_client.config_parser.region:
-                return local_client.config_parser.region.lower()
-
-            if local_client.database_parser.region:
-                return local_client.database_parser.region.lower()
+        # The database can name the region even while the config file is missing.
+        local_client._load_local_files()
+        for parser in (local_client.config_parser, local_client.database_parser):
+            if parser is not None and parser.region:
+                return parser.region.lower()
 
         response = requests.get('https://www.blizzard.com/en-us/user', timeout=10)
         assert response.status_code == 200

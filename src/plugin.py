@@ -21,9 +21,10 @@ import logging as log
 import subprocess
 import time
 import re
-from typing import Union, Dict
+from typing import Optional, Union, Dict
 
 from galaxy.api.consts import LocalGameState, Platform
+from galaxy.api.jsonrpc import ApplicationError
 from galaxy.api.plugin import Plugin, create_and_run_plugin
 from galaxy.api.types import Achievement, Game, LicenseInfo, LocalGame, GameTime, LicenseType, NextStep
 from galaxy.api.errors import (
@@ -40,7 +41,7 @@ from osutils import get_directory_size
 from backend import BackendClient, AccessTokenExpired
 from definitions import Blizzard, DataclassJSONEncoder, BlizzardGame, ClassicGame, WoWVariantGame
 from discovery import DiscoveredGame
-from consts import SYSTEM
+from consts import SYSTEM, OVERWATCH_WEB_STATS
 from consts import Platform as pf
 from http_client import AuthenticatedHttpClient
 from oauth_config import (
@@ -190,7 +191,7 @@ class BNetPlugin(Plugin):
         classic_games = [game for uid, game in games.items()
                          if self._catalog_id(uid) == 'wow_classic'
                          and game.has_galaxy_installed_state]
-        running = await asyncio.to_thread(ProcessProvider().update_games_processes, classic_games)
+        running = await asyncio.to_thread(ProcessProvider().update_games_processes, classic_games) if classic_games else set()
         now = time.monotonic()
         state = LocalGameState.Installed if classic_games else LocalGameState.None_
         if running:
@@ -253,10 +254,11 @@ class BNetPlugin(Plugin):
 
         try:
             await asyncio.sleep(starting_timeout)
-            ProcessProvider().update_games_processes([game])
+            await asyncio.to_thread(ProcessProvider().update_games_processes, [game])
             log.info(f'Setuping process watcher for {game._processes}')
-            loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, game.wait_until_game_stops)
+            # Not in a thread: it would keep the plugin alive after Galaxy closes.
+            while game.is_running():
+                await asyncio.sleep(1)
         finally:
             # Calculate the session length in minutes using commercial rounding.
             duration_mins = round((time.time() - start_time) / 60)
@@ -660,7 +662,7 @@ class BNetPlugin(Plugin):
             battlenet_games = _parse_battlenet_games(await self.backend_client.get_owned_games(), cn)
             self._remember_account_games('standard', battlenet_games)
             owned_games.update(battlenet_games)
-        except (AuthenticationRequired, BackendError, UnknownError, NetworkError, BackendTimeout, BackendNotAvailable) as e:
+        except ApplicationError as e:
             remembered = self._remembered_account_games('standard')
             if remembered is not None:
                 owned_games.update(remembered)
@@ -681,7 +683,7 @@ class BNetPlugin(Plugin):
             classic_games = _parse_classic_games(await self.backend_client.get_owned_classic_games())
             self._remember_account_games('classic', classic_games)
             owned_games.update(classic_games)
-        except (AuthenticationRequired, BackendError, UnknownError, NetworkError, BackendTimeout, BackendNotAvailable) as e:
+        except ApplicationError as e:
             remembered = self._remembered_account_games('classic')
             if remembered is not None:
                 owned_games.update(remembered)
@@ -694,7 +696,7 @@ class BNetPlugin(Plugin):
         # A successful account response can still omit newly installed products.
         # Installation is not proof of purchase: do not assign SinglePurchase.
         for installed_game in self.local_client.get_installed_games().values():
-            if isinstance(installed_game.info, (DiscoveredGame, WoWVariantGame)) and installed_game.has_galaxy_installed_state:
+            if installed_game.has_galaxy_installed_state:
                 owned_games.setdefault(installed_game.info, LicenseType.Unknown)
 
         catalog_games = {}
@@ -738,10 +740,10 @@ class BNetPlugin(Plugin):
             log.exception(f"failed to get local games: {str(e)}")
             raise
     
-    async def get_local_size(self, game_id: str, context) -> int:
+    async def get_local_size(self, game_id: str, context) -> Optional[int]:
         game = self._installed_game_for_id(game_id)
         if game is None:
-            raise KeyError(game_id)
+            return None
         install_path = game.install_path
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, get_directory_size, install_path)
@@ -787,7 +789,7 @@ class BNetPlugin(Plugin):
             installed_game = self.local_client.get_installed_games().get(game_id)
             blizzard_game = installed_game.info if installed_game else None
 
-        if local_time is None and blizzard_game is not None and blizzard_game.name == "Overwatch":
+        if OVERWATCH_WEB_STATS and local_time is None and blizzard_game is not None and blizzard_game.name == "Overwatch":
             total_time = await self._get_overwatch_time()
             log.debug(f"Gametime for Overwatch is {total_time} minutes.")
 

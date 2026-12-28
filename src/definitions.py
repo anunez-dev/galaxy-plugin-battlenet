@@ -85,7 +85,7 @@ class _Blizzard(object, metaclass=Singleton):
         17459: RegionalGameInfo('diablo3', True),
         4613486: RegionalGameInfo('fenris', False),
         1447645266: RegionalGameInfo('viper', False),
-        1329875278: RegionalGameInfo('odin', True),
+        1329875278: RegionalGameInfo('odin', False),
         1279351378: RegionalGameInfo('lazarus', False),
         1514493267: RegionalGameInfo('zeus', False),
         1381257807: RegionalGameInfo('rtro', False),
@@ -95,22 +95,22 @@ class _Blizzard(object, metaclass=Singleton):
         
         # Blizzard product TitleID and UID mappings.
         1095647827: RegionalGameInfo('anbs', True),    # Diablo Immortal (PC)
-        5714258: RegionalGameInfo('w1r', True),       # Warcraft I: Remastered
-        5714514: RegionalGameInfo('w2r', True),       # Warcraft II: Remastered
+        5714258: RegionalGameInfo('w1r', False),       # Warcraft I: Remastered
+        5714514: RegionalGameInfo('w2r', False),       # Warcraft II: Remastered
         
         # Fallback strings for modern Battle.net NGDP queries.
         'diablo4': RegionalGameInfo('fenris', False),
         'diablo_immortal': RegionalGameInfo('anbs', True),
         'anbs': RegionalGameInfo('anbs', True),
         'fenris': RegionalGameInfo('fenris', False),
-        'w1': RegionalGameInfo('w1', True),
-        'w1r': RegionalGameInfo('w1r', True),
-        'w2be': RegionalGameInfo('w2be', True),
-        'w2r': RegionalGameInfo('w2r', True),
+        'w1': RegionalGameInfo('w1', False),
+        'w1r': RegionalGameInfo('w1r', False),
+        'w2be': RegionalGameInfo('w2be', False),
+        'w2r': RegionalGameInfo('w2r', False),
         'gryphon': RegionalGameInfo('gryphon', True),
-        'auks': RegionalGameInfo('auks', True),
-        'coop': RegionalGameInfo('coop', True),
-        'spot': RegionalGameInfo('spot', True),
+        'auks': RegionalGameInfo('auks', False),
+        'coop': RegionalGameInfo('coop', False),
+        'spot': RegionalGameInfo('spot', False),
         'wlby': RegionalGameInfo('wlby', False),
         'osi': RegionalGameInfo('osi', False),
     }
@@ -194,8 +194,19 @@ class _Blizzard(object, metaclass=Singleton):
         if cn:
             regional_info = self.TITLE_ID_MAP_CN[title_id]
         else:
-            regional_info = self.TITLE_ID_MAP[title_id]
+            regional_info = self.TITLE_ID_MAP.get(title_id)
+            if regional_info is None:
+                return self._game_by_family(title_id)
         return self[regional_info.uid]
+
+    def _game_by_family(self, title_id) -> BlizzardGame:
+        """Blizzard's title numbers are the family code in ASCII: 5730135 is 'WoW'."""
+        if isinstance(title_id, int) and 0 < title_id < 2 ** 32:
+            family = title_id.to_bytes(4, 'big').lstrip(b'\0')
+            for game in self.BATTLENET_GAMES:
+                if game.family.encode() == family:
+                    return game
+        raise KeyError(title_id)
 
     def try_for_free_games(self, cn: bool) -> List[BlizzardGame]:
         return [

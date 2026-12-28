@@ -32,6 +32,9 @@ LS_REGISTER = "/System/Library/Frameworks/CoreServices.framework/Versions/A/Fram
 
 REGION = ""
 
+# Sends the BattleTag to overfast-api.tekrop.fr, which is not run by Blizzard, to read Overwatch's play time.
+OVERWATCH_WEB_STATS = False
+
 
 
 

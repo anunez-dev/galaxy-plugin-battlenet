@@ -30,16 +30,12 @@ class ConfigParser(object):
         return self._region
 
     def parse(self, content):
-        for key in content.keys():
-            if 'Client' in content[key]:
-                self._blizz_code_lang = content[key]['Client']['Language']
-
-            if 'Services' in content[key]:
-                self._region = content[key]['Services']['LastLoginRegion']
-        if 'Games' in content:
-            return content['Games']
-        else:
-            return {}
+        for section in content.values():
+            if not isinstance(section, dict):
+                continue
+            self._blizz_code_lang = (section.get('Client') or {}).get('Language') or self._blizz_code_lang
+            self._region = (section.get('Services') or {}).get('LastLoginRegion') or self._region
+        return content.get('Games') or {}
 
     def decode(self, games_dict):
         games = []
