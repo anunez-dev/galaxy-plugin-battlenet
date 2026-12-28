@@ -4,6 +4,17 @@ All notable changes to this plugin will be documented in this file.
 
 ---
 
+## Version 2.1.22.2-64bit (unofficial)
+
+### Changed in Version 2.1.22.2-64bit
+
+- **Sign-in:** Blizzard's own page opens directly. The personal API client, its Client ID and Secret, the callback address and the setup window are gone; the library always came from the account website, whose session is now the only one.
+- Without internet, or if Blizzard wants the password again, the plugin stays connected with the last list of games.
+- The saved session is plain data instead of a Python pickle.
+- Removed the unused achievement code of World of Warcraft and StarCraft II, which needed the API client. China (`cn`) accounts are not supported.
+
+---
+
 ## Version 2.1.22.1-64bit (unofficial)
 
 ### Fixed in Version 2.1.22.1-64bit

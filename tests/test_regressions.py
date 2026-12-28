@@ -7,9 +7,11 @@ SRC = Path(__file__).resolve().parent.parent / 'src'
 sys.path[:0] = [str(SRC), str(SRC / 'modules')]
 import requests
 import plugin as plugin_module, local_client_base, parsers, product_db_pb2, definitions
-from definitions import Blizzard, WebsiteAuthData
-from galaxy.api.errors import AuthenticationRequired
-from galaxy.api.types import LicenseType
+from definitions import Blizzard
+from fake_blizzard import FakeBlizzard
+from http_client import END_URI_REGEX, LOGIN_URL, find_user
+from galaxy.api.errors import InvalidCredentials, NetworkError
+from galaxy.api.types import LicenseType, NextStep
 
 ACCOUNT = 'https://account.battle.net/api/'
 
@@ -35,7 +37,6 @@ class Base(unittest.IsolatedAsyncioTestCase):
             p = mock.patch.object(C, name, value); p.start(); self.addCleanup(p.stop)
         for target in ('subprocess.Popen', 'webbrowser.open', 'os.startfile'):
             p = mock.patch(target); p.start(); self.addCleanup(p.stop)
-        p = mock.patch('plugin.read_oauth_config', return_value=None); p.start(); self.addCleanup(p.stop)
         self.p = plugin_module.BNetPlugin(mock.Mock(), mock.Mock(), 'x')
         self.sent = []
         self.p.update_local_game_status = lambda g: self.sent.append((g.game_id, g.local_game_state.value))
@@ -46,8 +47,8 @@ class Base(unittest.IsolatedAsyncioTestCase):
         (self.tmp / 'bnet.config').write_text(json.dumps({'Client': {'Language': 'esMX'}, 'Services': {'LastLoginRegion': 'US'}, 'Games': {'battle_net': {}, 'diablo3': {'ServerUid': 'diablo3', 'LastPlayed': '1700000000'}}, **extra}))
 
     def sign_in(self, handler):
-        a = self.p.authentication_client; a.region = 'us'; a.auth_data = WebsiteAuthData(requests.cookies.RequestsCookieJar(), 't', 'us')
-        a.user_details = {'id': 1, 'battletag': 'Tester#1'}; a.session = mock.Mock(cookies=a.auth_data.cookie_jar, headers={}); self.asked = []
+        a = self.p.authentication_client; a.region = 'us'
+        a.user_details = {'id': 1, 'battletag': 'Tester#1'}; a.session = mock.Mock(cookies=requests.cookies.RequestsCookieJar(), headers={}); self.asked = []
         def request(**kw): self.asked.append(kw['url']); return handler(kw['url'])
         a.session.request = request; self.renew = mock.patch.object(a, 'refresh_account_website_session', return_value=False).start(); self.addCleanup(mock.patch.stopall)
 
@@ -136,6 +137,50 @@ class Local(Base):
         proc = mock.Mock(); proc.exe.return_value = str(self.game / 'Diablo III.exe').upper(); proc.name.return_value = 'Diablo III.exe'; launcher = mock.MagicMock(); launcher.children.return_value = []
         self.client()._process = launcher
         with mock.patch('process.psutil.process_iter', return_value=[proc]): self.assertTrue(self.client()._check_for_game_process(g))
+
+
+class Login(Base):
+    async def asyncSetUp(self):
+        await super().asyncSetUp(); p = mock.patch.object(requests.adapters.HTTPAdapter, 'send'); p.start(); self.addCleanup(p.stop)
+        self.site = FakeBlizzard(); self.site.install(); self.stored = []; self.p.store_credentials = lambda c: self.stored.append(json.loads(json.dumps(c))); self.p.authentication_client.region = 'us'
+    async def sign_in_window(self): return await self.p.pass_login_credentials('web_session', {'end_uri': 'https://account.battle.net/overview'}, self.site.cookies())
+    async def test_first_time_opens_blizzard_directly(self):
+        s = await self.p.authenticate(); self.assertIsInstance(s, NextStep); self.assertEqual(s.auth_params['start_uri'], LOGIN_URL)
+    async def test_window_closes_only_at_the_end(self):
+        import re
+        for uri, end in ((LOGIN_URL, 0), ('https://oauth.battle.net/authorize?x', 0), ('https://us.account.battle.net/login/en/?ref=https://account.battle.net/overview', 0), ('https://account.battle.net/callback/oauth2/code/account-settings?code=1', 0), ('https://account.battle.net/login?error', 0), ('https://account.battle.net/', 1), ('https://account.battle.net/overview', 1)):
+            with self.subTest(uri=uri): self.assertEqual(bool(re.match(END_URI_REGEX, uri)), bool(end))
+    async def test_sign_in(self):
+        a = await self.sign_in_window(); self.assertEqual((a.user_id, a.user_name), ('77', 'Tester#1234')); self.assertIn('fenris', await self.owned())
+        self.assertEqual(self.stored[-1]['user'], {'id': '77', 'battletag': 'Tester#1234'}); self.assertNotIn('private', json.dumps(self.stored)); self.assertNotIn('foreign', json.dumps(self.stored))
+    async def test_name_unavailable(self):
+        self.site.api = {'overview': (403, {}), 'details': (200, None, '<html>')}; a = await self.sign_in_window(); self.assertEqual(a.user_name, 'Battle.net')
+    async def test_window_without_a_session(self):
+        self.site.valid = set(); self.site.remembered = False
+        with self.assertRaises(InvalidCredentials): await self.sign_in_window()
+        self.assertEqual(self.stored, []); self.site.valid = {'session-one'}; self.assertEqual((await self.sign_in_window()).user_id, '77')
+    async def restart(self):
+        await self.sign_in_window(); saved = self.stored[-1]; cache = dict(self.p.persistent_cache); await self.owned(); cache = dict(self.p.persistent_cache)
+        self.p = plugin_module.BNetPlugin(mock.Mock(), mock.Mock(), 'x'); self.p.store_credentials = lambda c: self.stored.append(c); self.p.push_cache = mock.Mock(); self.p.authentication_client.region = 'us'
+        self.p.persistent_cache.update(cache); return saved
+    async def test_restart(self):
+        saved = await self.restart(); a = await self.p.authenticate(saved); self.assertEqual(a.user_name, 'Tester#1234'); self.assertIn('fenris', await self.owned())
+    async def test_restart_with_an_expired_session(self):
+        saved = await self.restart(); self.site.valid = set(); self.site.titles = [4613486, 5198665]; await self.p.authenticate(saved)
+        self.assertIn('osi', await self.owned()); self.assertEqual([c['value'] for c in self.stored[-1]['cookies'] if c['name'] == 'SESSION'], ['session-two'])
+    async def test_restart_when_blizzard_wants_the_password(self):
+        saved = await self.restart(); self.site.valid = set(); self.site.remembered = False; await self.p.authenticate(saved); self.assertIn('fenris', await self.owned())
+    async def test_restart_without_internet(self):
+        saved = await self.restart(); self.site.down = True; await self.p.authenticate(saved); self.assertIn('fenris', await self.owned())
+    async def test_no_saved_games_and_no_session(self):
+        saved = await self.restart(); self.p.persistent_cache.clear(); self.site.valid = set(); self.site.remembered = False
+        with self.assertRaises(InvalidCredentials): await self.p.authenticate(saved)
+    async def test_redirect_to_a_foreign_host(self):
+        await self.sign_in_window(); self.site.valid = set(); real_reply = self.site.reply
+        self.site.reply = lambda request, status, *a, **k: real_reply(request, status, *a, **({**k, 'to': 'https://evil.example/'} if k.get('to') else k)); await self.owned()
+        self.assertNotIn('evil.example', [h for h, _ in self.site.asked])
+    def test_find_user(self):
+        self.assertEqual(find_user({'a': [{'battleTag': 'Ñandú#12345'}], 'accountId': 5, 'x': 'a@b.c'}), {'id': '5', 'battletag': 'Ñandú#12345'}); self.assertEqual(find_user(None), {})
 
 
 class Privacy(Base):

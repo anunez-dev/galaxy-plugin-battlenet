@@ -4,22 +4,6 @@
 import logging
 import requests
 
-def _found_region(cookies):
-    try:
-        for cookie in cookies:
-            if cookie['name'] == 'JSESSIONID':
-                _region = cookie['domain'].split('.')[0]
-                # China uses different endpoints and is not supported by this plugin.
-                if _region.lower() in ['eu', 'us', 'kr']:
-                    return _region
-                else:
-                    raise ValueError(f'Unknown region {_region}')
-        else:
-            raise ValueError('JSESSIONID cookie not found')
-    except Exception:
-        return 'eu'
-
-
 def guess_region(local_client):
     """
     1. read the consts.py

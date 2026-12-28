@@ -1,21 +1,5 @@
 import dataclasses as dc
-import json
-from requests.cookies import RequestsCookieJar
-from typing import Any, Optional, Dict, List
-
-
-class DataclassJSONEncoder(json.JSONEncoder):
-    def default(self, o: Any) -> Any:
-        if dc.is_dataclass(o) and not isinstance(o, type):
-            return dc.asdict(o)
-        return super().default(o)
-
-
-@dc.dataclass
-class WebsiteAuthData(object):
-    cookie_jar: RequestsCookieJar
-    access_token: str
-    region: str
+from typing import Optional, Dict, List
 
 
 @dc.dataclass(frozen=True)

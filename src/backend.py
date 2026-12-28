@@ -9,17 +9,15 @@ logging.getLogger("urllib3").setLevel(logging.WARNING)
 from http import HTTPStatus
 from urllib.parse import quote
 
+from galaxy.api.jsonrpc import ApplicationError
 from galaxy.api.errors import (
     AccessDenied, AuthenticationRequired,
-    BackendTimeout, BackendNotAvailable, BackendError, InvalidCredentials, NetworkError, UnknownError,
+    BackendTimeout, BackendNotAvailable, BackendError, NetworkError, UnknownError,
     TooManyRequests, UnknownBackendResponse
 )
 
 from consts import FIREFOX_AGENT
-from http_client import raise_for_oauth_service_error
-
-class AccessTokenExpired(Exception):
-    pass
+from http_client import ACCOUNT_URL, find_user
 
 
 class BackendClient(object):
@@ -28,19 +26,6 @@ class BackendClient(object):
         self._authentication_client = authentication_client
         self._account_lock = asyncio.Lock()
         self._account_retry_after = 0.0
-
-    async def _authenticated_request(self, method, url, data=None, json=True, headers=None, ignore_failure=False):
-        """
-        Makes an authenticated request and retries once with a refreshed OAuth token after a 401 response.
-        """
-        try:
-            return await self.do_request(method, url, data, json, headers, ignore_failure)
-        except AuthenticationRequired:
-            try:
-                await self._authentication_client.refresh_access_token_with_cookies()
-            except InvalidCredentials:
-                raise AuthenticationRequired()
-            return await self.do_request(method, url, data, json, headers, ignore_failure)
 
     @staticmethod
     def handle_status_code(status_code):
@@ -92,19 +77,18 @@ class BackendClient(object):
         except Exception as e:
             raise e
 
-    async def refresh_cookies(self):
-        """
-        No-op: Silent cookie refresh is not supported with a custom OAuth client.
-        """
-        logging.debug("refresh_cookies() called - skipped (not supported with custom OAuth client)")
-
-    async def get_user_info(self):
-        url = f"{self._authentication_client.blizzard_oauth_url}/userinfo"
-        return await self._authenticated_request("GET", url)
-
-    async def get_account_details(self):
-        details_url = f"{self._authentication_client.blizzard_accounts_url}/api/details"
-        return await self.do_request("GET", details_url)
+    async def get_user(self):
+        """The name is only shown in Galaxy, so a failure here does not stop the sign-in."""
+        user = {}
+        for endpoint in ('overview', 'details'):
+            try:
+                user = {**find_user(await self.do_request('GET', f'{ACCOUNT_URL}/api/{endpoint}')), **user}
+            except ApplicationError as error:
+                logging.warning('Battle.net account %s unavailable (%s)', endpoint, type(error).__name__)
+            if 'battletag' in user and 'id' in user:
+                break
+        name = user.get('battletag', 'Battle.net')
+        return {'id': user.get('id', name), 'battletag': name}
 
     async def get_owned_games(self):
         return await self._account_library_request('games-and-subs', 'gameAccounts')
@@ -112,16 +96,15 @@ class BackendClient(object):
     async def get_owned_classic_games(self):
         return await self._account_library_request('classic-games', 'classicGames')
 
+    def allow_renewal(self):
+        self._account_retry_after = 0.0
+
     async def _account_library_request(self, endpoint, key):
-        # Account website sessions are independent of the personal OAuth client.
-        # A website 401 does not mean the plugin's access token has expired.
         client = self._authentication_client
-        origin = (client.blizzard_accounts_url if client.region == 'cn'
-                  else 'https://account.battle.net')
-        headers = {'User-Agent': FIREFOX_AGENT, 'Authorization': None}
-        url = f'{origin}/api/{endpoint}'
+        url = f'{ACCOUNT_URL}/api/{endpoint}'
+
         async def request():
-            data = await self.do_request('GET', url, headers=headers)
+            data = await self.do_request('GET', url)
             if not isinstance(data, dict) or not isinstance(data.get(key), list):
                 raise UnknownBackendResponse()
             return data
@@ -131,7 +114,7 @@ class BackendClient(object):
                 return await request()
             # An expired website session answers 401 or redirects to the HTML login page.
             except (AuthenticationRequired, UnknownBackendResponse):
-                if client.region == 'cn' or time.monotonic() < self._account_retry_after:
+                if time.monotonic() < self._account_retry_after:
                     raise
                 # Bound retries when the website requires interactive login.
                 self._account_retry_after = time.monotonic() + 300
@@ -143,43 +126,6 @@ class BackendClient(object):
                 self._account_retry_after = 0.0
                 logging.info('Battle.net account session restored automatically and saved.')
                 return await request()
-
-    async def validate_access_token(self, access_token):
-        token_url = f"{self._authentication_client.blizzard_oauth_url}/check_token"
-        response = await self.do_request("POST", token_url, data={"token": access_token},
-                                         json=False, ignore_failure=True)
-        raise_for_oauth_service_error(response.status_code)
-        try:
-            status = response.json()
-        except ValueError:
-            raise UnknownBackendResponse("Battle.net returned an invalid token validation response.") from None
-        if response.status_code in (200, 400, 401) and isinstance(status, dict):
-            # An explicit invalid_token response permits normal session renewal;
-            # an incomplete service response is not evidence of a rejected login.
-            if status.get('error') == 'invalid_token':
-                return status
-            authorities = status.get('authorities')
-            if (response.status_code == 200 and 'error' not in status
-                    and isinstance(authorities, list)
-                    and all(isinstance(authority, str) for authority in authorities)):
-                return status
-        raise UnknownBackendResponse("Battle.net returned an unexpected token validation response.")
-
-    async def get_sc2_player_data(self, account_id):
-        url = f"{self._authentication_client.blizzard_api_url}/sc2/player/{account_id}"
-        return await self._authenticated_request("GET", url)
-
-    async def get_sc2_profile_data(self, region_id, realm_id, player_id):
-        url = f"{self._authentication_client.blizzard_api_url}/sc2/profile/{region_id}/{realm_id}/{player_id}"
-        return await self._authenticated_request("GET", url)
-
-    async def get_wow_character_data(self):
-        url = f"{self._authentication_client.blizzard_api_url}/wow/user/characters"
-        return await self._authenticated_request("GET", url)
-
-    async def get_wow_character_achievements(self, realm, character_name):
-        url = f"{self._authentication_client.blizzard_api_url}/wow/character/{realm.lower()}/{character_name}?fields=achievements"
-        return await self.do_request("GET", url)
 
     async def get_ow_player_data(self):
         player_name = self._authentication_client.user_details['battletag']

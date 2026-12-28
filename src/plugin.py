@@ -15,8 +15,6 @@ import multiprocessing
 import webbrowser
 from collections import defaultdict
 
-import requests
-import requests.cookies
 import logging as log
 import subprocess
 import time
@@ -26,7 +24,7 @@ from typing import Optional, Union, Dict
 from galaxy.api.consts import LocalGameState, Platform
 from galaxy.api.jsonrpc import ApplicationError
 from galaxy.api.plugin import Plugin, create_and_run_plugin
-from galaxy.api.types import Achievement, Game, LicenseInfo, LocalGame, GameTime, LicenseType, NextStep
+from galaxy.api.types import Game, LicenseInfo, LocalGame, GameTime, LicenseType
 from galaxy.api.errors import (
     AuthenticationRequired, BackendTimeout, BackendNotAvailable, BackendError,
     NetworkError, UnknownError, InvalidCredentials, UnknownBackendResponse,
@@ -38,20 +36,12 @@ from process import ProcessProvider
 from local_client_base import ClientNotInstalledError
 from local_client import LocalClient
 from osutils import get_directory_size
-from backend import BackendClient, AccessTokenExpired
-from definitions import Blizzard, DataclassJSONEncoder, BlizzardGame, ClassicGame, WoWVariantGame
+from backend import BackendClient
+from definitions import Blizzard, BlizzardGame, ClassicGame, WoWVariantGame
 from discovery import DiscoveredGame
 from consts import SYSTEM, OVERWATCH_WEB_STATS
 from consts import Platform as pf
 from http_client import AuthenticatedHttpClient
-from oauth_config import (
-    OAuthConfigError,
-    prepare_oauth_config,
-    read_oauth_config,
-    write_oauth_config,
-)
-from setup_server import LocalSetupServer
-from oauth_callback import CallbackRejected
 
 
 class BNetPlugin(Plugin):
@@ -98,13 +88,7 @@ class BNetPlugin(Plugin):
     def __init__(self, reader, writer, token):
         super().__init__(Platform.Battlenet, version, reader, writer, token)
         self.local_client = LocalClient(self._update_statuses)
-        try:
-            self.oauth_credentials = read_oauth_config()
-        except OAuthConfigError as error:
-            log.warning("Battle.net OAuth configuration is unavailable: %s", error)
-            self.oauth_credentials = None
-        self.setup_server = LocalSetupServer()
-        self.authentication_client = AuthenticatedHttpClient(self, self.oauth_credentials)
+        self.authentication_client = AuthenticatedHttpClient(self)
         self.backend_client = BackendClient(self, self.authentication_client)
         self.watched_running_games = set()
         self._watched_running_games_lock = asyncio.Lock()
@@ -128,26 +112,6 @@ class BNetPlugin(Plugin):
         if key in self.persistent_cache:
             return json.loads(self.persistent_cache[key])
         return default
-
-    async def _setup_next_step(self, login_error=None):
-        try:
-            config_path = prepare_oauth_config()
-        except OAuthConfigError as error:
-            log.warning("Battle.net OAuth setup file could not be prepared: %s", error)
-            raise InvalidCredentials("Battle.net OAuth setup file could not be created") from error
-        log.info("Prepared Battle.net OAuth setup file at %s", config_path)
-        await self.setup_server.stop()
-        await self.setup_server.start(existing_credentials=self.oauth_credentials, login_error=login_error)
-        return NextStep(
-            "web_session",
-            {
-                "window_title": "Battle.net Plugin Setup",
-                "window_width": 760,
-                "window_height": 900,
-                "start_uri": self.setup_server.base_url,
-                "end_uri_regex": self.setup_server.end_uri_regex,
-            },
-        )
 
     def handshake_complete(self):
         self.create_task(self.__delayed_handshake(), 'delayed handshake')
@@ -471,118 +435,32 @@ class BNetPlugin(Plugin):
             log.exception(f"Launching game {game_id} failed: {e}")
 
     async def authenticate(self, stored_credentials=None):
-        if self.oauth_credentials is None:
-            try:
-                self.oauth_credentials = read_oauth_config()
-            except OAuthConfigError as error:
-                log.warning("Battle.net OAuth configuration is unavailable: %s", error)
-
-        if self.oauth_credentials is None:
-            log.info("Battle.net OAuth credentials are not configured yet.")
-            # Galaxy may still hold a session when the external config is missing.
-            # Continue that authentication through setup: rejecting it first leaves
-            # Galaxy in connectionLost even when the subsequent login succeeds.
-            return await self._setup_next_step()
-
-        self.authentication_client.set_oauth_credentials(self.oauth_credentials)
-
-        try:
-            if stored_credentials:
-                auth_data = self.authentication_client.process_stored_credentials(stored_credentials)
-                try:
-                    await self.authentication_client.create_session()
-                    auth_status = await self.backend_client.validate_access_token(auth_data.access_token)
-                except (BackendNotAvailable, BackendError, NetworkError, UnknownError,
-                        BackendTimeout, UnknownBackendResponse, TooManyRequests) as e:
-                    raise e
-                except Exception:
-                    raise InvalidCredentials()
-                try:
-                    self.authentication_client.validate_auth_status(auth_status)
-                except InvalidCredentials:
-                    # Token validation does not use the backend's automatic 401
-                    # retry. Renew here before rejecting a restored session.
-                    log.info("Stored Battle.net token is invalid; attempting session renewal.")
-                    try:
-                        new_token = await self.authentication_client.refresh_access_token_with_cookies()
-                        auth_status = await self.backend_client.validate_access_token(new_token)
-                        self.authentication_client.validate_auth_status(auth_status)
-                    except InvalidCredentials:
-                        log.info("Battle.net session renewal requires a new sign-in.")
-                        return await self._setup_next_step(
-                            login_error="Your saved Battle.net session could not be renewed. Continue below to sign in again.")
-                    log.info("Battle.net session renewed successfully.")
-                self.authentication_client.user_details = await self.backend_client.get_user_info()
-                return await self._finish_authentication()
-            else:
-                # A local confirmation cannot tell whether the user has since
-                # changed the registered callback in Blizzard's portal.
-                return await self._setup_next_step()
-        except Exception as e:
-            raise e
-
-    async def _finish_authentication(self):
-        # Library website access is independent of the valid OAuth login.
-        # It is restored silently during the subsequent library import.
-        log.info('Battle.net OAuth authentication completed; library access is checked separately.')
-        return self.authentication_client.parse_user_details()
+        client = self.authentication_client
+        user = (stored_credentials or {}).get('user')
+        if not user or not stored_credentials.get('cookies'):
+            return client.login_step()
+        client.create_session(stored_credentials['cookies'])
+        client.user_details = user
+        # The library import renews the website session, or keeps the saved games if it cannot.
+        if self._remembered_account_games('standard') is None:
+            await self._check_session()
+        return client.authentication()
 
     async def pass_login_credentials(self, step, credentials, cookies):
-        setup_credentials = self.setup_server.captured_credentials
-        if setup_credentials is not None:
-            if credentials.get('end_uri') != self.setup_server.complete_url:
-                raise InvalidCredentials("Unexpected Battle.net setup completion")
-            try:
-                config_path = write_oauth_config(setup_credentials)
-            except OAuthConfigError as error:
-                log.warning("Battle.net OAuth configuration could not be saved: %s", error)
-                raise InvalidCredentials("Battle.net OAuth credentials could not be saved") from error
-            finally:
-                await self.setup_server.stop()
-            self.oauth_credentials = setup_credentials
-            self.authentication_client.set_oauth_credentials(setup_credentials)
-            log.info("Saved Battle.net OAuth configuration to %s", config_path)
-            return await self.authentication_client.authenticate_using_login()
+        client = self.authentication_client
+        client.create_session(cookies)
+        self.backend_client.allow_renewal()
+        await self._check_session()
+        client.user_details = await self.backend_client.get_user()
+        client.refresh_credentials()
+        return client.authentication()
 
-        if self.authentication_client.attempted_to_set_battle_tag:
-            self.authentication_client.user_details = await self.backend_client.get_user_info()
-            self.authentication_client.parse_auth_after_setting_battletag()
-            return await self._finish_authentication()
-
-        cookie_jar = self.authentication_client.parse_cookies(cookies)
+    async def _check_session(self):
         try:
-            auth_data = await self.authentication_client.get_auth_data_login(cookie_jar, credentials)
-        except CallbackRejected as error:
-            if error.reason == 'invalid_redirect_uri':
-                message = ("Blizzard rejected the callback address. Check Redirect URLs in the API client "
-                           "that belongs to your saved Client ID. Add the exact local address shown below, "
-                           "click Save, and allow up to 10 minutes. The checkbox does not change your Blizzard settings.")
-            else:
-                message = "Blizzard did not authorize this login. Check the setup below, then sign in again and approve access."
-            return await self._setup_next_step(login_error=message)
-
-        try:
-            await self.authentication_client.create_session()
-            # The login flow already returns a fresh access token, so only stored-credential logins need a silent cookie refresh.
-            # Cookie-based silent refresh is only needed on later starts when the stored token may have expired.
-            
-        except (BackendNotAvailable, BackendError, NetworkError, UnknownError, BackendTimeout) as e:
-            raise e
-        except Exception:
-            raise InvalidCredentials()
-
-        auth_status = await self.backend_client.validate_access_token(auth_data.access_token)
-        if not ("authorities" in auth_status and "IS_AUTHENTICATED_FULLY" in auth_status["authorities"]):
-            raise InvalidCredentials()
-
-        self.authentication_client.user_details = await self.backend_client.get_user_info()
-
-        self.authentication_client.set_credentials()
-
-        result = self.authentication_client.parse_battletag()
-        if isinstance(result, NextStep):
-            return result
-        return await self._finish_authentication()
+            await self.backend_client.get_owned_games()
+        except (AuthenticationRequired, UnknownBackendResponse):
+            await self.authentication_client.shutdown()
+            raise InvalidCredentials() from None
 
     def _remember_account_games(self, category, games):
         user_id = str((self.authentication_client.user_details or {}).get('id', ''))
@@ -864,73 +742,6 @@ class BNetPlugin(Plugin):
             self._overwatch_lookup_scope = scope
             self._overwatch_retry_after = time.monotonic() + 300
 
-    async def _get_wow_achievements(self):
-        achievements = []
-        try:
-            characters_data = await self.backend_client.get_wow_character_data()
-            characters_data = characters_data["characters"]
-
-            wow_character_data = await asyncio.gather(
-                *[
-                    self.backend_client.get_wow_character_achievements(character["realm"], character["name"])
-                    for character in characters_data
-                ],
-                return_exceptions=True,
-            )
-
-            for data in wow_character_data:
-                if isinstance(data, requests.Timeout) or isinstance(data, requests.ConnectionError):
-                    raise data
-
-            wow_achievement_data = [
-                list(
-                    zip(
-                        data["achievements"]["achievementsCompleted"],
-                        data["achievements"]["achievementsCompletedTimestamp"],
-                    )
-                )
-                for data in wow_character_data
-                if type(data) is dict
-            ]
-
-            already_in = set()
-
-            for char_ach in wow_achievement_data:
-                for ach in char_ach:
-                    if ach[0] not in already_in:
-                        achievements.append(Achievement(achievement_id=ach[0], unlock_time=int(ach[1] / 1000)))
-                        already_in.add(ach[0])
-        except (AccessTokenExpired, BackendError) as e:
-            log.exception(str(e))
-        with open('wow.json', 'w') as f:
-            f.write(json.dumps(achievements, cls=DataclassJSONEncoder))
-        return achievements
-
-    async def _get_sc2_achievements(self):
-        user_details = self.authentication_client.user_details
-        if user_details is None:
-            raise AuthenticationRequired()
-        account_data = await self.backend_client.get_sc2_player_data(user_details["id"])
-
-        # The SC2 API returns a single account for this flow.
-        assert len(account_data) == 1
-        account_data = account_data[0]
-
-        profile_data = await self.backend_client.get_sc2_profile_data(
-                                                         account_data["regionId"], account_data["realmId"],
-                                                         account_data["profileId"]
-                                                         )
-
-        sc2_achievement_data = [
-            Achievement(achievement_id=achievement["achievementId"], unlock_time=achievement["completionDate"])
-            for achievement in profile_data["earnedAchievements"]
-            if achievement["isComplete"]
-        ]
-
-        with open('sc2.json', 'w') as f:
-            f.write(json.dumps(sc2_achievement_data, cls=DataclassJSONEncoder))
-        return sc2_achievement_data
-
     async def launch_platform_client(self):
         if self.local_client.is_running():
             log.info("Launch platform client called but client is already running")
@@ -943,7 +754,6 @@ class BNetPlugin(Plugin):
 
     async def shutdown(self):
         log.info("Plugin shutdown.")
-        await self.setup_server.stop()
         await self.authentication_client.shutdown()
 
 

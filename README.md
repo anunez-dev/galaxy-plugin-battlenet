@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > Unofficial modified version of [melcom-creations/galaxy-integration-battlenet](https://github.com/melcom-creations/galaxy-integration-battlenet) 2.1.22. See the first entry of [CHANGELOG.md](CHANGELOG.md) for the changes. To install it, close GOG Galaxy and run `instalar.ps1`; the installation links below lead to the original version.
 
-This plugin imports your Battle.net library into GOG Galaxy 2.1+ 64-bit. Based on the original community integration, it has been updated for the current GOG Galaxy client and Python 3.13, with restored OAuth authentication and current game definitions.
+This plugin imports your Battle.net library into GOG Galaxy 2.1+ 64-bit. Based on the original community integration, it has been updated for the current GOG Galaxy client and Python 3.13, with a simple sign-in and current game definitions.
 
 > **☕ Optional support**
 >
@@ -22,8 +22,7 @@ The steps below are for Windows. Dependencies are bundled; no separate Python in
 * Launches, installs, and uninstalls games through the Battle.net desktop app
 * Tracks local game time for Battle.net games
 * Supports the World of Warcraft: Forever release client with its own Galaxy tile and playtime
-* Guides you through the required personal Blizzard API client setup inside GOG Galaxy
-* Stores the personal OAuth configuration outside the plugin folder and protects it with Windows DPAPI
+* Signs in on Blizzard's own page, without an API client
 * Supports current game definitions, including Diablo IV
 * Restores detection of classic 32-bit games on 64-bit Windows
 * Handles Warcraft III classic titles without falsely marking them as installed
@@ -40,8 +39,6 @@ Use the [melcom GOG Galaxy Plugin Updater](https://github.com/melcom-creations/g
 1. Download and extract the Plugin Updater.
 2. Double-click `update-plugins.bat`.
 3. Select your preferred language and follow the displayed instructions.
-
-OAuth credentials are stored outside the plugin folder. Plugin updates do not overwrite this configuration or require it to be restored.
 
 ### 📂 Manual Installation
 
@@ -62,68 +59,15 @@ Place `manifest.json` directly inside this folder, without an extra nested plugi
 > [!IMPORTANT]
 > Do not place backup copies of this plugin inside the `plugins\installed` directory. GOG Galaxy scans every folder inside this directory during startup, so duplicate plugin folders can cause GUID conflicts or load an outdated version.
 
-**Next step:** Continue with [One-Time OAuth Setup (Required)](#-one-time-oauth-setup-required), then [First Start and Initial Sync](#-first-start-and-initial-sync).
+**Next step:** Continue with [Sign-in](#-sign-in), then [First Start and Initial Sync](#-first-start-and-initial-sync).
 
-## ⚠️ One-Time OAuth Setup (Required)
+## 🔑 Sign-in
 
-The original shared OAuth credentials were revoked by Blizzard, so every user needs a free personal API client. When you click **Connect**, the plugin opens a guided setup window with the same instructions shown below.
+In GOG Galaxy, open **Settings -> Integrations -> Battle.net**, click **Connect** and sign in on Blizzard's page. Tick **Keep me logged in**, so that the plugin can renew the session. No API client is needed.
 
-### 🔑 Registering Your OAuth Client
+Your password is entered only on Blizzard's page. Galaxy keeps the cookies of Blizzard's website on this computer. They give access to your account: do not share Galaxy's data. The plugin takes the BattleTag, the account number and the list of games from the website.
 
-1. Open the following page and sign in with your Battle.net account:
-
-   [Create a Blizzard API Client](https://develop.battle.net/access/clients/create)
-
-2. Complete the form with the following values:
-
-   | Field | Value |
-   | :--- | :--- |
-   | **Client Name** | `GOG Galaxy Plugin - MyClient123` |
-   | **Redirect URLs** | `http://127.0.0.1:43821/oauth/callback` |
-   | **Service URL** | Select `I do not have a service URL for this client` |
-   | **Intended Use** | `Personal GOG Galaxy 2.1+ desktop client plugin to display supported Blizzard games and launch them through the Battle.net desktop app. Used locally on my own PC.` |
-
-   The client name must be globally unique across all Blizzard developer accounts. Using only `GOG Galaxy Plugin` will usually fail with a `500 Internal Server Error` because that name has already been registered. Add your username or another unique suffix to the client name.
-
-3. Click **Save**, open the new entry under **Manage Your Clients**, and select **Credentials**.
-4. Copy the **Client ID** and reveal the **Client Secret**.
-5. In GOG Galaxy, open **Settings -> Integrations -> Battle.net** and click **Connect**.
-6. Enter both values, confirm that the Redirect URL is saved in your Blizzard API client, and click **Continue to Battle.net**.
-7. Complete the Battle.net login.
-
-### Existing Users Updating from 2.1.15 or Earlier
-
-You do not need a new API client or new credentials. Open your existing client in the [Blizzard Developer Portal](https://develop.battle.net/access/clients), replace its old Redirect URL with the following address, and click **Save**:
-
-```text
-http://127.0.0.1:43821/oauth/callback
-```
-
-Allow up to 10 minutes for Blizzard to apply the change. On your next sign-in, confirm the address in the plugin setup and continue. Existing valid connections remain active until a new sign-in is required.
-
-The setup cannot read or change your Blizzard portal settings. Its checkbox only confirms that you saved the address. If Blizzard rejects the callback, the plugin returns to the setup with instructions. Check the exact address, save it again, wait up to 10 minutes, and reconnect.
-
-### 🔒 Credential Storage and Disconnect
-
-The plugin stores its OAuth configuration here:
-
-```text
-%LOCALAPPDATA%\melcom-creations\GOG Galaxy Integrations\Battle.net\oauth.json
-```
-
-On Windows, the credentials are protected with DPAPI and can be decrypted only by the same Windows user account on the same computer. Your Battle.net password is entered only on Blizzard's login page and is never stored in this file.
-
-> ⚠️ Keep your Client Secret private. Never publish it, send it to another person, or commit it to a public repository. Anyone with this credential could make API requests using your registered client.
-
-Disconnecting the integration or updating the plugin keeps `oauth.json`, so the same API client can be reused later.
-
-To completely remove your personal OAuth configuration, close GOG Galaxy and delete only this file:
-
-```text
-%LOCALAPPDATA%\melcom-creations\GOG Galaxy Integrations\Battle.net\oauth.json
-```
-
-The guided setup appears again the next time you click **Connect**. To use different credentials without deleting the file, select **Use a different Client ID and Client Secret** in the setup window.
+If Blizzard asks for the password again, the plugin keeps the last list of games. Disconnect and connect again to see new purchases.
 
 ## 🚀 First Start and Initial Sync
 
@@ -202,7 +146,7 @@ See [Support & Feedback](#-support--feedback) for contact options.
 
 ### 🔄 Reset Plugin Storage (Last Resort)
 
-Use this only if restarting and synchronizing do not help, or when requested for troubleshooting. Cached library data and local playtime may be lost; signing in again may be required. Keep the backup. The separate `oauth.json` file remains unchanged.
+Use this only if restarting and synchronizing do not help, or when requested for troubleshooting. Cached library data and local playtime may be lost; signing in again may be required. Keep the backup.
 
 1. Close GOG Galaxy completely, including the system tray application.
 2. Open `%ProgramData%\GOG.com\Galaxy\storage\plugins\`.
