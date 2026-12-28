@@ -14,6 +14,7 @@ from galaxy.api.errors import BackendTimeout, InvalidCredentials, NetworkError
 from galaxy.api.types import Authentication, NextStep
 
 from consts import FIREFOX_AGENT
+from finish_server import FinishServer
 from region_helper import guess_region
 
 log = logging.getLogger(__name__)
@@ -21,7 +22,7 @@ log = logging.getLogger(__name__)
 ACCOUNT_URL = 'https://account.battle.net'
 LOGIN_URL = ACCOUNT_URL + '/oauth2/authorization/account-settings'
 # Any page of the account website, except the steps of the sign-in itself.
-END_URI_REGEX = r'^https://account\.battle\.net/(?!oauth2|callback|login|api)'
+SIGNED_IN_REGEX = r'^https://account\.battle\.net/(?!oauth2|callback|login|api)'
 # Blizzard sends the sign-in to the region of the account, which can differ from the region of the games.
 LOGIN_HOSTS = frozenset(['account.battle.net', 'oauth.battle.net'] + [
     host for region in ('eu', 'us', 'kr', 'tw') for host in (f'{region}.account.battle.net', f'{region}.battle.net')])
@@ -52,24 +53,26 @@ class AuthenticatedHttpClient(object):
         self._region: Optional[str] = None
         self.session: Optional[requests.Session] = None
         self.timeout = 40.0
+        self.finish_server = FinishServer()
 
     def is_authenticated(self):
         return self.session is not None
 
     async def shutdown(self):
+        await self.finish_server.stop()
         if self.session:
             self.session.close()
             self.session = None
 
-    @staticmethod
-    def login_step() -> NextStep:
+    async def login_step(self) -> NextStep:
+        await self.finish_server.start()
         return NextStep('web_session', {
             'window_title': 'Battle.net',
             'window_width': 540,
             'window_height': 760,
             'start_uri': LOGIN_URL,
-            'end_uri_regex': END_URI_REGEX,
-        })
+            'end_uri_regex': self.finish_server.end_uri_regex,
+        }, js=self.finish_server.scripts)
 
     def create_session(self, cookies) -> requests.Session:
         session = requests.Session()
@@ -130,7 +133,7 @@ class AuthenticatedHttpClient(object):
                 response = session.get(url, allow_redirects=False, timeout=self.timeout)
                 if response.status_code not in (301, 302, 303, 307, 308):
                     # The password page is on another host; the caller checks the session with its next request.
-                    return response.status_code == 200 and re.match(END_URI_REGEX, url) is not None
+                    return response.status_code == 200 and re.match(SIGNED_IN_REGEX, url) is not None
                 location = response.headers.get('Location')
                 if not location:
                     return False

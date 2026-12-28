@@ -30,7 +30,7 @@ async def main():
     (tmp / 'plugin.py').write_text(f'import sys\nsys.path[:0] = [{str(P)!r}, {str(P / "modules")!r}, {str(T)!r}]\nimport importlib.util as u\ns = u.spec_from_file_location("bnet", {str(P / "plugin.py")!r}); m = u.module_from_spec(s); s.loader.exec_module(m)\n'
                                    'from fake_blizzard import FakeBlizzard\nFakeBlizzard().install()\nmain = m.main\nif __name__ == "__main__": main()\n', encoding='utf-8')
     async def first(call, a):
-        print('login', a['next_step'], a['auth_params']['start_uri']); end = 'https://account.battle.net/overview'
+        print('login', a['next_step'], a['auth_params']['start_uri']); end = a['auth_params']['end_uri_regex'].strip('^$').replace('\\', '')
         print('usuario', await call('pass_login_credentials', step='web_session', credentials={'end_uri': end}, cookies=FakeBlizzard().cookies()))
         print('juegos', [g['game_id'] for g in (await call('import_owned_games'))['owned_games']]); print('locales', await call('import_local_games'))
     async def second(call, a): print('usuario', a); print('fenris', 'fenris' in [g['game_id'] for g in (await call('import_owned_games'))['owned_games']])

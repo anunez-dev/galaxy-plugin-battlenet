@@ -438,7 +438,7 @@ class BNetPlugin(Plugin):
         client = self.authentication_client
         user = (stored_credentials or {}).get('user')
         if not user or not stored_credentials.get('cookies'):
-            return client.login_step()
+            return await client.login_step()
         client.create_session(stored_credentials['cookies'])
         client.user_details = user
         # The library import renews the website session, or keeps the saved games if it cannot.
@@ -448,6 +448,7 @@ class BNetPlugin(Plugin):
 
     async def pass_login_credentials(self, step, credentials, cookies):
         client = self.authentication_client
+        await client.finish_server.stop()
         client.create_session(cookies)
         self.backend_client.allow_renewal()
         await self._check_session()

@@ -9,7 +9,7 @@ import requests
 import plugin as plugin_module, local_client_base, parsers, product_db_pb2, definitions
 from definitions import Blizzard
 from fake_blizzard import FakeBlizzard
-from http_client import END_URI_REGEX, LOGIN_URL, find_user
+from http_client import LOGIN_URL, find_user
 from galaxy.api.errors import InvalidCredentials, NetworkError
 from galaxy.api.types import LicenseType, NextStep
 
@@ -146,10 +146,15 @@ class Login(Base):
     async def sign_in_window(self): return await self.p.pass_login_credentials('web_session', {'end_uri': 'https://account.battle.net/overview'}, self.site.cookies())
     async def test_first_time_opens_blizzard_directly(self):
         s = await self.p.authenticate(); self.assertIsInstance(s, NextStep); self.assertEqual(s.auth_params['start_uri'], LOGIN_URL)
-    async def test_window_closes_only_at_the_end(self):
-        import re
-        for uri, end in ((LOGIN_URL, 0), ('https://oauth.battle.net/authorize?x', 0), ('https://us.account.battle.net/login/en/?ref=https://account.battle.net/overview', 0), ('https://account.battle.net/callback/oauth2/code/account-settings?code=1', 0), ('https://account.battle.net/login?error', 0), ('https://account.battle.net/', 1), ('https://account.battle.net/overview', 1)):
-            with self.subTest(uri=uri): self.assertEqual(bool(re.match(END_URI_REGEX, uri)), bool(end))
+    async def test_window_closes_on_the_local_page_only(self):
+        import re, urllib.request
+        s = await self.p.authenticate(); end = s.auth_params['end_uri_regex']; url = self.p.authentication_client.finish_server.url
+        for uri in (LOGIN_URL, 'https://account.battle.net/', 'https://account.battle.net/overview', 'https://account.battle.net/?x=' + url): self.assertIsNone(re.fullmatch(end, uri))
+        self.assertTrue(re.fullmatch(end, url)); self.assertIn(b'OK', await asyncio.to_thread(lambda: urllib.request.urlopen(url, timeout=5).read()))
+        (pattern, (script,)), = s.js.items(); self.assertIn(url, script)
+        self.assertTrue(re.fullmatch(pattern, 'https://account.battle.net/')); self.assertIsNone(re.match(pattern, 'https://us.account.battle.net/login/en/'))
+        await self.p.shutdown()
+        with self.assertRaises(OSError): await asyncio.to_thread(lambda: urllib.request.urlopen(url, timeout=5))
     async def test_sign_in(self):
         a = await self.sign_in_window(); self.assertEqual((a.user_id, a.user_name), ('77', 'Tester#1234')); self.assertIn('fenris', await self.owned())
         self.assertEqual(self.stored[-1]['user'], {'id': '77', 'battletag': 'Tester#1234'}); self.assertNotIn('private', json.dumps(self.stored)); self.assertNotIn('foreign', json.dumps(self.stored))

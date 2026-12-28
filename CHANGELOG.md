@@ -4,6 +4,12 @@ All notable changes to this plugin will be documented in this file.
 
 ---
 
+## Version 2.1.22.3-64bit (unofficial)
+
+- **GOG Galaxy closed itself after the sign-in:** it crashed in Qt6WebEngineCore.dll when it closed the window while Blizzard's website was still being opened. The website now loads first and the window closes on a small local page.
+
+---
+
 ## Version 2.1.22.2-64bit (unofficial)
 
 ### Changed in Version 2.1.22.2-64bit
