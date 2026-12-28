@@ -7,12 +7,12 @@ import requests
 
 class FakeBlizzard:
     def __init__(self):
-        self.asked = []; self.remembered = True; self.down = False; self.valid = {'session-one'}; self.titles = [4613486]; self.api = {}
+        self.asked = []; self.remembered = True; self.down = False; self.valid = set(); self.tickets = {'ticket'}; self.titles = [4613486]; self.api = {}
         self.user = {'overview': {'accountId': 77, 'friends': [{'accountId': 99, 'battletag': 'Other#1111'}], 'accountDetails': {'battleTag': 'Tester#1234', 'email': 'private@example.com'}}, 'details': {}}
 
-    def cookies(self, session='session-one'):
+    def cookies(self):
         """What Galaxy's window hands over after a sign-in."""
-        return [dict(name='SESSION', value=session, domain='account.battle.net', path='/'), dict(name='remember', value='yes', domain='.battle.net', path='/'), dict(name='foreign', value='x', domain='example.com', path='/')]
+        return [dict(name='remember', value='yes', domain='.battle.net', path='/'), dict(name='foreign', value='x', domain='example.com', path='/')]
 
     def install(self):
         fake = self
@@ -28,11 +28,15 @@ class FakeBlizzard:
             if jar.get('SESSION') not in self.valid: return self.reply(request, 401)
             if name in self.api: return self.reply(request, *self.api[name])
             return self.reply(request, 200, {'games-and-subs': {'gameAccounts': [{'titleId': t, 'gameAccountStatus': 'Good'} for t in self.titles]}, 'classic-games': {'classicGames': []}, **self.user}[name])
-        steps = {('account.battle.net', '/oauth2/authorization/account-settings'): 'https://oauth.battle.net/authorize?state=x',
-                 ('oauth.battle.net', '/authorize'): 'https://account.battle.net/callback/oauth2/code/account-settings?code=c' if self.remembered and jar.get('remember') else 'https://us.account.battle.net/login/en/'}
+        if u.path == '/oauth2/authorization/account-settings': return self.reply(request, 302, to='https://oauth.battle.net/authorize?state=x', cookie='SESSIONID=pending; Path=/')
+        ticket = u.query.rpartition('ST=')[2] in self.tickets; self.tickets = set() if ticket else self.tickets
+        steps = {
+('oauth.battle.net', '/authorize'): 'https://account.battle.net/callback/oauth2/code/account-settings?code=c' if ticket or self.remembered and jar.get('remember') else 'https://us.account.battle.net/login/en/?ref=x'}
         if (u.hostname, u.path) in steps: return self.reply(request, 302, to=steps[u.hostname, u.path])
-        if u.path.startswith('/callback'): self.valid = {'session-two'}; return self.reply(request, 302, to='/overview', cookie='SESSION=session-two; Domain=account.battle.net; Path=/; Secure')
-        if u.path in ('/overview', '/login/en/'): return self.reply(request, 200, text='<html></html>')
+        if u.path.startswith('/callback'):
+            if jar.get('SESSIONID') != 'pending': return self.reply(request, 302, to='/login?error')
+            self.valid = {'session-two'}; return self.reply(request, 302, to='/overview', cookie='SESSION=session-two; Domain=account.battle.net; Path=/; Secure')
+        if u.path in ('/overview', '/login/en/', '/login'): return self.reply(request, 200, text='<html></html>')
         raise AssertionError('unexpected request ' + request.url)
 
     @staticmethod

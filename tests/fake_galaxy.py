@@ -19,7 +19,7 @@ async def run(tmp, stored, use):
     c = await call('get_capabilities'); print('plataforma', c['platform_name'], 'funciones', len(c['features'])); await call('initialize_cache', data={})
     await use(call, await (call('init_authentication', stored_credentials=stored) if stored else call('init_authentication')))
     await asyncio.sleep(3); print('apagado', await call('shutdown')); w.close(); print('salida', await asyncio.wait_for(pr.wait(), 15))
-    text = log.read_text(encoding='utf8', errors='replace'); print('datos privados en el registro', [s for s in ('private@example.com', 'SESSION', 'session-', 'remember') if s in text])
+    text = log.read_text(encoding='utf8', errors='replace'); print('datos privados en el registro', [s for s in ('private@example.com', 'SESSION', 'session-', 'remember', 'ST=', 'code=') if s in text])
     print(*[l[:220] for l in text.splitlines() if any(k in l for k in ('ERROR', 'WARNING', 'Traceback')) and 'config file not found' not in l], sep='\n')
     return [x['params'] for x in notes if x['method'] == 'store_credentials']
 
@@ -30,7 +30,7 @@ async def main():
     (tmp / 'plugin.py').write_text(f'import sys\nsys.path[:0] = [{str(P)!r}, {str(P / "modules")!r}, {str(T)!r}]\nimport importlib.util as u\ns = u.spec_from_file_location("bnet", {str(P / "plugin.py")!r}); m = u.module_from_spec(s); s.loader.exec_module(m)\n'
                                    'from fake_blizzard import FakeBlizzard\nFakeBlizzard().install()\nmain = m.main\nif __name__ == "__main__": main()\n', encoding='utf-8')
     async def first(call, a):
-        print('login', a['next_step'], a['auth_params']['start_uri']); end = a['auth_params']['end_uri_regex'].strip('^$').replace('\\', '')
+        print('login', a['next_step'], a['auth_params']['start_uri']); end = 'https://oauth.battle.net/authorize?state=x&ST=ticket'
         print('usuario', await call('pass_login_credentials', step='web_session', credentials={'end_uri': end}, cookies=FakeBlizzard().cookies()))
         print('juegos', [g['game_id'] for g in (await call('import_owned_games'))['owned_games']]); print('locales', await call('import_local_games'))
     async def second(call, a): print('usuario', a); print('fenris', 'fenris' in [g['game_id'] for g in (await call('import_owned_games'))['owned_games']])

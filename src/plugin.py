@@ -448,8 +448,9 @@ class BNetPlugin(Plugin):
 
     async def pass_login_credentials(self, step, credentials, cookies):
         client = self.authentication_client
-        await client.finish_server.stop()
         client.create_session(cookies)
+        await asyncio.to_thread(client.finish_login, credentials.get('end_uri', ''))
+        # If that was not enough, this tries the whole way again with the cookies of the login page.
         self.backend_client.allow_renewal()
         await self._check_session()
         client.user_details = await self.backend_client.get_user()

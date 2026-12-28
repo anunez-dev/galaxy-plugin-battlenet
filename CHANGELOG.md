@@ -4,15 +4,9 @@ All notable changes to this plugin will be documented in this file.
 
 ---
 
-## Version 2.1.22.4-64bit (unofficial)
+## Version 2.1.22.5-64bit (unofficial)
 
-- **The sign-in window stayed open** on Blizzard's website. It now moves on at once, without waiting for timers or events of the website, and leaves a line in Galaxy's log.
-
----
-
-## Version 2.1.22.3-64bit (unofficial)
-
-- **GOG Galaxy closed itself after the sign-in:** it crashed in Qt6WebEngineCore.dll when it closed the window while Blizzard's website was still being opened. The website now loads first and the window closes on a small local page.
+- **GOG Galaxy closed itself after the sign-in, or the window stayed open** (2.1.22.2 to 2.1.22.4): Blizzard's account website is isolated with a Cross-Origin-Opener-Policy, where Galaxy runs no scripts and crashes when it closes the window. The window now closes one step earlier, as soon as the password is accepted, and the plugin finishes the sign-in itself.
 
 ---
 

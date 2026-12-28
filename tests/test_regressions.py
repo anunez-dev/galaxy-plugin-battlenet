@@ -9,11 +9,11 @@ import requests
 import plugin as plugin_module, local_client_base, parsers, product_db_pb2, definitions
 from definitions import Blizzard
 from fake_blizzard import FakeBlizzard
-from http_client import LOGIN_URL, find_user
+from http_client import find_user
 from galaxy.api.errors import InvalidCredentials, NetworkError
 from galaxy.api.types import LicenseType, NextStep
 
-ACCOUNT = 'https://account.battle.net/api/'
+END_URI = 'https://oauth.battle.net/authorize?state=x&ST=ticket'
 
 
 def response(status=200, body=None, text=None):
@@ -143,27 +143,35 @@ class Login(Base):
     async def asyncSetUp(self):
         await super().asyncSetUp(); p = mock.patch.object(requests.adapters.HTTPAdapter, 'send'); p.start(); self.addCleanup(p.stop)
         self.site = FakeBlizzard(); self.site.install(); self.stored = []; self.p.store_credentials = lambda c: self.stored.append(json.loads(json.dumps(c))); self.p.authentication_client.region = 'us'
-    async def sign_in_window(self): return await self.p.pass_login_credentials('web_session', {'end_uri': 'https://account.battle.net/overview'}, self.site.cookies())
-    async def test_first_time_opens_blizzard_directly(self):
-        s = await self.p.authenticate(); self.assertIsInstance(s, NextStep); self.assertEqual(s.auth_params['start_uri'], LOGIN_URL)
-    async def test_window_closes_on_the_local_page_only(self):
-        import re, urllib.request
-        s = await self.p.authenticate(); end = s.auth_params['end_uri_regex']; url = self.p.authentication_client.finish_server.url
-        for uri in (LOGIN_URL, 'https://account.battle.net/', 'https://account.battle.net/overview', 'https://account.battle.net/?x=' + url): self.assertIsNone(re.fullmatch(end, uri))
-        self.assertTrue(re.fullmatch(end, url)); self.assertIn(b'OK', await asyncio.to_thread(lambda: urllib.request.urlopen(url, timeout=5).read()))
-        (pattern, (script,)), = s.js.items(); self.assertIn(url, script)
-        for uri in ('https://account.battle.net/', 'https://us.account.battle.net/login/en/'): self.assertTrue(re.fullmatch(pattern, uri))
-        await self.p.shutdown()
-        with self.assertRaises(OSError): await asyncio.to_thread(lambda: urllib.request.urlopen(url, timeout=5))
+    async def sign_in_window(self):
+        await self.p.authenticate(); return await self.p.pass_login_credentials('web_session', {'end_uri': END_URI}, self.site.cookies())
+    async def test_first_time_opens_the_login_page(self):
+        s = await self.p.authenticate(); self.assertIsInstance(s, NextStep); self.assertEqual(s.auth_params['start_uri'], 'https://us.account.battle.net/login/en/?ref=x'); self.assertIsNone(s.js)
+    async def test_window_never_reaches_the_account_website(self):
+        import re
+        s = await self.p.authenticate(); end = s.auth_params['end_uri_regex']
+        for uri, closes in ((s.auth_params['start_uri'], 0), ('https://us.account.battle.net/login/en/?ref=https://oauth.battle.net/authorize', 0), ('https://us.account.battle.net/login/signin/google', 0), (END_URI, 1)):
+            with self.subTest(uri=uri): self.assertEqual(bool(re.fullmatch(end, uri)), bool(closes))
+    async def test_first_time_without_internet(self):
+        self.site.down = True
+        with self.assertRaises(NetworkError): await self.p.authenticate()
+    async def test_window_already_used_the_ticket(self):
+        self.site.tickets = set(); self.assertEqual((await self.sign_in_window()).user_id, '77')
+    async def test_old_cookies_of_the_window(self):
+        self.site.remembered = False; await self.p.authenticate()
+        old = [dict(name='SESSIONID', value='old', domain='account.battle.net', path='/')]
+        user = await self.p.pass_login_credentials('web_session', {'end_uri': END_URI}, self.site.cookies() + old); self.assertEqual(user.user_id, '77')
+    async def test_not_remembered(self):
+        self.site.remembered = False; self.assertEqual((await self.sign_in_window()).user_id, '77'); self.assertIn('fenris', await self.owned())
     async def test_sign_in(self):
         a = await self.sign_in_window(); self.assertEqual((a.user_id, a.user_name), ('77', 'Tester#1234')); self.assertIn('fenris', await self.owned())
         self.assertEqual(self.stored[-1]['user'], {'id': '77', 'battletag': 'Tester#1234'}); self.assertNotIn('private', json.dumps(self.stored)); self.assertNotIn('foreign', json.dumps(self.stored))
     async def test_name_unavailable(self):
         self.site.api = {'overview': (403, {}), 'details': (200, None, '<html>')}; a = await self.sign_in_window(); self.assertEqual(a.user_name, 'Battle.net')
     async def test_window_without_a_session(self):
-        self.site.valid = set(); self.site.remembered = False
+        self.site.tickets = set(); self.site.remembered = False
         with self.assertRaises(InvalidCredentials): await self.sign_in_window()
-        self.assertEqual(self.stored, []); self.site.valid = {'session-one'}; self.assertEqual((await self.sign_in_window()).user_id, '77')
+        self.assertEqual(self.stored, []); self.site.tickets = {'ticket'}; self.assertEqual((await self.sign_in_window()).user_id, '77')
     async def restart(self):
         await self.sign_in_window(); saved = self.stored[-1]; cache = dict(self.p.persistent_cache); await self.owned(); cache = dict(self.p.persistent_cache)
         self.p = plugin_module.BNetPlugin(mock.Mock(), mock.Mock(), 'x'); self.p.store_credentials = lambda c: self.stored.append(c); self.p.push_cache = mock.Mock(); self.p.authentication_client.region = 'us'
