@@ -152,7 +152,7 @@ class Login(Base):
         for uri in (LOGIN_URL, 'https://account.battle.net/', 'https://account.battle.net/overview', 'https://account.battle.net/?x=' + url): self.assertIsNone(re.fullmatch(end, uri))
         self.assertTrue(re.fullmatch(end, url)); self.assertIn(b'OK', await asyncio.to_thread(lambda: urllib.request.urlopen(url, timeout=5).read()))
         (pattern, (script,)), = s.js.items(); self.assertIn(url, script)
-        self.assertTrue(re.fullmatch(pattern, 'https://account.battle.net/')); self.assertIsNone(re.match(pattern, 'https://us.account.battle.net/login/en/'))
+        for uri in ('https://account.battle.net/', 'https://us.account.battle.net/login/en/'): self.assertTrue(re.fullmatch(pattern, uri))
         await self.p.shutdown()
         with self.assertRaises(OSError): await asyncio.to_thread(lambda: urllib.request.urlopen(url, timeout=5))
     async def test_sign_in(self):

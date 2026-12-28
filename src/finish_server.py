@@ -1,7 +1,7 @@
 """The page where Galaxy closes the sign-in window.
 
-Galaxy 2.1.13 crashes in Qt6WebEngineCore.dll if the window closes while Blizzard's website is still being opened.
-So the website is left to load, and then a script opens this small page, served only to this computer.
+Galaxy 2.1.13 crashes in Qt6WebEngineCore.dll if the window closes on Blizzard's website. So a script leaves the
+website as soon as the sign-in is done and opens this small page, served only to this computer.
 """
 import re
 
@@ -9,12 +9,20 @@ from aiohttp import web
 
 PATH = '/battlenet-done'
 PAGE = '<!DOCTYPE html><meta charset="utf-8"><title>Battle.net</title><body style="background:#15171e;color:#fff;font-family:sans-serif"><p>OK</p>'
+# Runs on the login page too, where it only leaves a line in Galaxy's log. The jump does not wait for timers or
+# events: the website has a script guard (Source Defense) that can hold them back. They are only used to try again.
 SCRIPT = r"""(function () {
-    if (window.__galaxyDone || window.top !== window || /^\/(oauth2|callback|login|api)/.test(location.pathname)) return;
-    window.__galaxyDone = true;
-    function finish() { setTimeout(function () { location.replace(__URL__); }, 1500); }
-    if (document.readyState === 'complete') finish(); else window.addEventListener('load', finish);
-})();"""
+    if (window.top !== window || window.__galaxyBattlenet) return;
+    window.__galaxyBattlenet = true;
+    function finish() {
+        if (location.hostname === 'account.battle.net' && !/^\/(oauth2|callback|login|api)(\/|$)/.test(location.pathname))
+            location.replace(__URL__);
+    }
+    console.warn('[battlenet plugin] ' + location.hostname + location.pathname + ' ' + document.readyState);
+    finish();
+    window.addEventListener('load', finish);
+    window.setInterval(finish, 2000);
+}());"""
 
 
 class FinishServer(object):
@@ -28,7 +36,7 @@ class FinishServer(object):
 
     @property
     def scripts(self):
-        return {r'^https://account\.battle\.net/.*': [SCRIPT.replace('__URL__', repr(self.url))]}
+        return {r'.*account\.battle\.net.*': [SCRIPT.replace('__URL__', repr(self.url))]}
 
     async def start(self):
         await self.stop()
