@@ -54,7 +54,7 @@ No dejes copias dentro de `installed`: Galaxy carga todas las carpetas que encue
 - **Juegos que faltan:** Overwatch y algunas ediciones de World of Warcraft solo aparecen después de instalarlas.
 - **WoW Classic:** sus ediciones comparten una ficha. Jugar abre Battle.net, y allí eliges la edición.
 - **Warcraft III clásico:** aparece como no instalado, porque comparte registro con Reforged. Al pulsar Instalar se abre una guía.
-- **China:** sus cuentas no son compatibles.
+- **China:** las cuentas de esa región no son compatibles.
 
 
 ## Si algo falla
